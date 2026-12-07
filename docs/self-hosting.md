@@ -1,14 +1,17 @@
 # Installing the role manager on your own server
 
-This guide installs the CV-CUE role manager on a Linux VM inside your network, with no public
-hosting. People open it at an internal HTTPS address, such as `https://rolemgr.corp.example.com`.
+This guide installs the CV-CUE role manager inside your network, with no public hosting: on a
+Linux VM for a team, or on your own Mac. On a VM, people open it at an internal HTTPS address,
+such as `https://rolemgr.corp.example.com`.
 
-There are two ways to run it. Pick one:
+There are three ways to run it. Pick one:
 
-- **Option A: Docker** (recommended). Everything the app needs is in the container.
-- **Option B: Python and systemd**, for VMs where Docker isn't allowed.
+- **Option A: Docker on a Linux VM** (recommended for a team). Everything the app needs is in the container.
+- **Option B: Python and systemd on a Linux VM**, for VMs where Docker isn't allowed.
+- **Option C: on your own Mac**, for one person. No VM, certificate or nginx needed:
+  skip straight to [Option C](#option-c-run-it-on-a-mac).
 
-Both use the files in the [`deploy/`](../deploy) folder.
+Options A and B use the files in the [`deploy/`](../deploy) folder.
 
 ## 1. What you need
 
@@ -224,6 +227,110 @@ sudo cp /root/role-manager-2026-01-31.db /var/lib/cv-cue-role-manager/role-manag
 sudo chown rolemgr:rolemgr /var/lib/cv-cue-role-manager/role-manager.db
 sudo systemctl start cv-cue-role-manager
 ```
+
+## Option C: run it on a Mac
+
+For one person on their own Mac. The app listens only on the Mac itself, at
+`http://localhost:8080`, so nobody else can reach it. It works only while the Mac is awake and
+the app is running. For a team, use a VM (Option A or B).
+
+**You need:**
+
+- macOS with [Homebrew](https://brew.sh).
+- Network access from the Mac to your CV-CUE API server and to Google (on the company VPN if
+  CV-CUE is only reachable that way).
+- A CV-CUE API key and API base URL, as in [step 1](#1-what-you-need).
+
+**1. Create the Google sign-in client**, as in [step 2](#2-create-the-google-sign-in-client), but
+use this redirect URI (Google allows plain `http` for `localhost`):
+
+```text
+http://localhost:8080/auth/google/callback
+```
+
+**2. Install the app:**
+
+```bash
+brew install python@3.12 git
+git clone https://github.com/sharanmahadevan/cv-cue-role-manager.git ~/cv-cue-role-manager
+cd ~/cv-cue-role-manager
+python3.12 -m venv .venv
+.venv/bin/pip install .
+```
+
+**3. Fill in the settings.** Copy the template to `.env` in the same folder:
+
+```bash
+cp deploy/role-manager.env.example .env
+chmod 600 .env
+open -e .env
+```
+
+Fill it in as in [step 3](#3-get-the-code-and-fill-in-the-settings), with two differences:
+
+- `PUBLIC_URL=http://localhost:8080`
+- `SESSION_SECRET`: create one with `openssl rand -base64 32`.
+
+**4. Start it:**
+
+```bash
+cd ~/cv-cue-role-manager
+.venv/bin/cv-cue-role-manager
+```
+
+Open <http://localhost:8080> and choose **Sign in with Google**. Use `localhost`, not
+`127.0.0.1`: sign-in only works on the address in `PUBLIC_URL`. Press Ctrl+C in Terminal to stop
+the app. The rule sets and history are in `~/cv-cue-role-manager/role-manager.db`.
+
+**Optional: start it automatically when you log in.** Save this as
+`~/Library/LaunchAgents/com.example.cv-cue-role-manager.plist`, replacing `YOU` with your macOS
+user name (`whoami`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.cv-cue-role-manager</string>
+  <key>ProgramArguments</key>
+  <array><string>/Users/YOU/cv-cue-role-manager/.venv/bin/cv-cue-role-manager</string></array>
+  <key>WorkingDirectory</key><string>/Users/YOU/cv-cue-role-manager</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/Users/YOU/cv-cue-role-manager/role-manager.log</string>
+</dict>
+</plist>
+```
+
+Then load it:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.cv-cue-role-manager.plist
+```
+
+To stop it and turn this off:
+
+```bash
+launchctl bootout gui/$(id -u)/com.example.cv-cue-role-manager
+```
+
+**Updating:** stop the app, then:
+
+```bash
+cd ~/cv-cue-role-manager && git pull && .venv/bin/pip install --upgrade .
+```
+
+Then start it again. Your `.env` and database aren't touched.
+
+**Backups:** stop the app and copy `~/cv-cue-role-manager/role-manager.db` somewhere safe, for
+example:
+
+```bash
+cp ~/cv-cue-role-manager/role-manager.db ~/Documents/role-manager-$(date +%F).db
+```
+
+To restore, stop the app, delete any `role-manager.db-wal` and `role-manager.db-shm` files in the
+folder, copy the backup back as `role-manager.db`, and start it again.
 
 ## Security notes
 
