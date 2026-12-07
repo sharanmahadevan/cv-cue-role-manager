@@ -68,7 +68,7 @@ jobs:
       - name: Guide step 5 - nginx in front
         run: |
           sudo cp /opt/cv-cue-role-manager/deploy/nginx.conf /etc/nginx/conf.d/cv-cue-role-manager.conf
-          sudo nginx -t && sudo systemctl reload nginx
+          sudo nginx -t && sudo systemctl enable nginx && sudo systemctl restart nginx
           curl -sI "http://$NAME/roles" | grep -i "^location: https://$NAME/roles"
 
       - name: Guide step 6 - check it works
@@ -162,7 +162,7 @@ jobs:
       - name: Guide step 5 - nginx in front
         run: |
           sudo cp /opt/cv-cue-role-manager/deploy/nginx.conf /etc/nginx/conf.d/cv-cue-role-manager.conf
-          sudo nginx -t && sudo systemctl reload nginx
+          sudo nginx -t && sudo systemctl enable nginx && sudo systemctl restart nginx
           curl -sI "http://$NAME/roles" | grep -i "^location: https://$NAME/roles"
 
       - name: Guide step 6 - check it works

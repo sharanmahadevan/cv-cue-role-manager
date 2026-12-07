@@ -126,13 +126,16 @@ The app now listens on `127.0.0.1:8080`. Its database is
 ## 5. Put HTTPS in front
 
 Both options listen only on the VM itself, so you need a reverse proxy with your certificate.
-With nginx, copy [`deploy/nginx.conf`](../deploy/nginx.conf), set `server_name` and the
-certificate paths, then:
+With nginx (install it with `sudo apt install nginx` or `sudo dnf install nginx`), copy
+[`deploy/nginx.conf`](../deploy/nginx.conf), set `server_name` and the certificate paths, then
+check the config and start nginx:
 
 ```bash
 sudo cp /opt/cv-cue-role-manager/deploy/nginx.conf /etc/nginx/conf.d/cv-cue-role-manager.conf
 sudo nano /etc/nginx/conf.d/cv-cue-role-manager.conf
-sudo nginx -t && sudo systemctl reload nginx
+sudo nginx -t
+sudo systemctl enable nginx
+sudo systemctl restart nginx
 ```
 
 On RHEL with SELinux on, let nginx connect to the app: `sudo setsebool -P httpd_can_network_connect 1`.
