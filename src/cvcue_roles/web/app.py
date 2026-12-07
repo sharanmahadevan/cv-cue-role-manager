@@ -536,6 +536,7 @@ def create_app(cfg: Settings, api=None) -> Starlette:
         yield
         if api is not None:
             await api.aclose()
+        store.close()
 
     routes = [
         Route("/", home), Route("/healthz", healthz),

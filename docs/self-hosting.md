@@ -204,7 +204,26 @@ sudo docker compose -f /opt/cv-cue-role-manager/deploy/docker-compose.yml cp rol
 sudo /opt/cv-cue-role-manager/venv/bin/python -c "import sqlite3; s=sqlite3.connect('/var/lib/cv-cue-role-manager/role-manager.db'); d=sqlite3.connect('/root/role-manager-$(date +%F).db'); s.backup(d)"
 ```
 
-To restore, stop the app, put the backup file in place of the database, and start it again.
+To restore a backup, stop the app, put the backup in place of the database, and start it again.
+
+**Docker** (the container gives the restored file back to the app's user when it starts):
+
+```bash
+cd /opt/cv-cue-role-manager/deploy
+sudo docker compose stop
+sudo docker compose cp ./role-manager-2026-01-31.db role-manager:/data/role-manager.db
+sudo docker compose start
+```
+
+**systemd:**
+
+```bash
+sudo systemctl stop cv-cue-role-manager
+sudo rm -f /var/lib/cv-cue-role-manager/role-manager.db-wal /var/lib/cv-cue-role-manager/role-manager.db-shm
+sudo cp /root/role-manager-2026-01-31.db /var/lib/cv-cue-role-manager/role-manager.db
+sudo chown rolemgr:rolemgr /var/lib/cv-cue-role-manager/role-manager.db
+sudo systemctl start cv-cue-role-manager
+```
 
 ## Security notes
 

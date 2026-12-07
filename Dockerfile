@@ -14,5 +14,5 @@ ENV PYTHONUNBUFFERED=1 \
 COPY --from=build /install /usr/local
 RUN useradd --create-home --uid 10001 app && mkdir -p /data && chown app:app /data
 EXPOSE 8080
-# The /data volume may be owned by root (Fly, Docker): fix ownership, then drop privileges.
-CMD ["sh", "-c", "chown app:app /data && exec setpriv --reuid=app --regid=app --init-groups cv-cue-role-manager"]
+# Files in /data may be owned by root (a new Fly or Docker volume, a restored backup): fix ownership, then drop privileges.
+CMD ["sh", "-c", "chown -R app:app /data && exec setpriv --reuid=app --regid=app --init-groups cv-cue-role-manager"]

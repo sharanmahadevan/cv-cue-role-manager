@@ -63,6 +63,11 @@ class Store:
             self._db.executescript(SCHEMA)
             self._db.execute("PRAGMA journal_mode=WAL")
 
+    def close(self) -> None:
+        """Checkpoint and close, so a stopped app leaves no -wal file behind."""
+        with self._lock:
+            self._db.close()
+
     def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(sql, args).fetchall()

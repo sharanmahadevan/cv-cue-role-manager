@@ -102,6 +102,8 @@ jobs:
         run: |
           cd /opt/cv-cue-role-manager/deploy
           sudo docker compose stop
+          sudo docker run --rm -v deploy_rolemgr_data:/data --entrypoint ls cv-cue-role-manager:local -l /data | tee /tmp/ls
+          ! grep -q -- "-wal" /tmp/ls   # the app closed its database cleanly
           sudo docker compose cp /tmp/bk/role-manager-$(date +%F).db role-manager:/data/role-manager.db
           sudo docker compose start
           for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 2; done
@@ -194,7 +196,11 @@ jobs:
       - name: Restore (guide commands)
         run: |
           sudo systemctl stop cv-cue-role-manager
+          sudo ls -l /var/lib/cv-cue-role-manager/ | tee /tmp/ls
+          ! grep -q -- "-wal" /tmp/ls   # the app closed its database cleanly
+          sudo rm -f /var/lib/cv-cue-role-manager/role-manager.db /var/lib/cv-cue-role-manager/role-manager.db-wal /var/lib/cv-cue-role-manager/role-manager.db-shm   # worst case: no file to inherit ownership from
           sudo cp /root/role-manager-$(date +%F).db /var/lib/cv-cue-role-manager/role-manager.db
+          sudo chown rolemgr:rolemgr /var/lib/cv-cue-role-manager/role-manager.db
           sudo systemctl start cv-cue-role-manager
           for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 1; done
           sudo ls -l /var/lib/cv-cue-role-manager/
