@@ -1,0 +1,16 @@
+# Run the role manager with Docker:  cd deploy && docker compose up -d --build
+# Settings come from role-manager.env (copy role-manager.env.example).
+# The app listens on 127.0.0.1:8080 only; put an HTTPS reverse proxy in front (see nginx.conf).
+services:
+  role-manager:
+    build: ..
+    image: cv-cue-role-manager:local
+    restart: unless-stopped
+    env_file: role-manager.env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - rolemgr_data:/data
+
+volumes:
+  rolemgr_data:

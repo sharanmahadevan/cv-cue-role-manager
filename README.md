@@ -40,6 +40,11 @@ Open http://localhost:8080. To use a real CV-CUE, set `CVCUE_MOCK=false` and fil
 
 Tests: `.venv312/bin/ruff check src tests && .venv312/bin/python -m pytest -q`
 
+## Install on your own server
+
+To run it inside your network instead of on Fly.io, on a Linux VM with Docker or with Python and
+systemd, follow [docs/self-hosting.md](docs/self-hosting.md). The config files are in [`deploy/`](deploy).
+
 ## Deploy to Fly.io
 
 One-time setup:

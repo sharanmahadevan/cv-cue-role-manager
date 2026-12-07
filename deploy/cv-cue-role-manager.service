@@ -1,0 +1,23 @@
+# systemd unit for an install without Docker. Copy to /etc/systemd/system/, then:
+#   systemctl daemon-reload && systemctl enable --now cv-cue-role-manager
+[Unit]
+Description=CV-CUE role manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=rolemgr
+Group=rolemgr
+WorkingDirectory=/var/lib/cv-cue-role-manager
+EnvironmentFile=/etc/cv-cue-role-manager.env
+Environment=HOST=127.0.0.1 PORT=8080 DB_PATH=/var/lib/cv-cue-role-manager/role-manager.db PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/cv-cue-role-manager/venv/bin/cv-cue-role-manager
+Restart=on-failure
+StateDirectory=cv-cue-role-manager
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
