@@ -1,0 +1,267 @@
+# Follows docs/self-hosting.md on fresh Linux machines: Docker (Ubuntu 24.04), Python + systemd
+# (Ubuntu 22.04, Python 3.10) and Python on Rocky Linux 9. A fake CV-CUE (.github/qa/stub_cvcue.py)
+# stands in for the real one; Google sign-in is replaced by a signed session cookie.
+name: Self-hosting QA
+
+on:
+  push:
+    branches: ["qa/**"]
+  workflow_dispatch:
+
+env:
+  NAME: rolemgr.corp.example.com
+  REPO_URL: https://github.com/${{ github.repository }}.git
+  BRANCH: ${{ github.ref_name }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Prerequisites (DNS name, certificate, nginx)
+        run: |
+          echo "127.0.0.1 $NAME" | sudo tee -a /etc/hosts
+          sudo mkdir -p /etc/pki/tls/certs /etc/pki/tls/private
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$NAME" \
+            -addext "subjectAltName=DNS:$NAME" -addext "basicConstraints=critical,CA:TRUE" \
+            -keyout /etc/pki/tls/private/rolemgr.key -out /etc/pki/tls/certs/rolemgr.crt
+          sudo apt-get update -qq && sudo apt-get install -y -qq nginx python3-venv
+          docker --version && docker compose version
+
+      - name: Guide step 3 - get the code (git and tarball)
+        run: |
+          sudo git clone -b "$BRANCH" "$REPO_URL" /opt/cv-cue-role-manager
+          sudo mkdir -p /tmp/tarball
+          curl -fL "https://github.com/${{ github.repository }}/archive/refs/heads/$BRANCH.tar.gz" | sudo tar -xz --strip-components=1 -C /tmp/tarball
+          test -f /tmp/tarball/deploy/docker-compose.yml && test -f /tmp/tarball/pyproject.toml
+          openssl rand -base64 32 > /tmp/secret
+
+      - name: Fake CV-CUE
+        run: |
+          python3 -m venv /tmp/qa && /tmp/qa/bin/pip install -q /opt/cv-cue-role-manager
+          cd /opt/cv-cue-role-manager/.github/qa && nohup /tmp/qa/bin/python stub_cvcue.py > /tmp/stub.log 2>&1 &
+          sleep 3 && curl -fsS -X POST http://127.0.0.1:9000/wifi/api/session
+
+      - name: Guide step 4A - run with Docker
+        run: |
+          HOSTIP=$(hostname -I | awk '{print $1}')
+          echo "HOSTIP=$HOSTIP" >> $GITHUB_ENV
+          cd /opt/cv-cue-role-manager/deploy
+          sudo cp role-manager.env.example role-manager.env
+          sudo chmod 600 role-manager.env
+          f=role-manager.env
+          for kv in "CVCUE_BASE_URL=http://$HOSTIP:9000/wifi/api" CVCUE_KEY_ID=KEY-QA CVCUE_KEY_VALUE=qa \
+                    "PUBLIC_URL=https://$NAME" "SESSION_SECRET=$(cat /tmp/secret)" \
+                    GOOGLE_CLIENT_ID=qa.apps.googleusercontent.com GOOGLE_CLIENT_SECRET=qa ALLOWED_EMAILS=@example.com; do
+            sudo sed -i "s|^${kv%%=*}=.*|$kv|" $f
+          done
+          sudo docker compose up -d --build
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 2; done
+          sudo docker compose ps
+          sudo docker volume ls | grep deploy_rolemgr_data
+          if curl -s --max-time 3 "http://$HOSTIP:8080/healthz"; then echo "port 8080 is reachable from outside"; exit 1; fi
+          echo "8080 only on 127.0.0.1: ok"
+
+      - name: Guide step 5 - nginx in front
+        run: |
+          sudo cp /opt/cv-cue-role-manager/deploy/nginx.conf /etc/nginx/conf.d/cv-cue-role-manager.conf
+          sudo nginx -t && sudo systemctl reload nginx
+          curl -sI "http://$NAME/roles" | grep -i "^location: https://$NAME/roles"
+
+      - name: Guide step 6 - check it works
+        run: |
+          curl -fsS http://127.0.0.1:8080/healthz
+          curl -fsS --cacert /etc/pki/tls/certs/rolemgr.crt "https://$NAME/healthz"
+          /tmp/qa/bin/python /opt/cv-cue-role-manager/.github/qa/qa_flow.py full "https://$NAME" "$(cat /tmp/secret)" /etc/pki/tls/certs/rolemgr.crt http://127.0.0.1:9000/wifi/api
+          cd /opt/cv-cue-role-manager/deploy && sudo docker compose logs --tail 5
+
+      - name: Restart keeps the data
+        run: |
+          cd /opt/cv-cue-role-manager/deploy && sudo docker compose restart
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 2; done
+          /tmp/qa/bin/python /opt/cv-cue-role-manager/.github/qa/qa_flow.py check "https://$NAME" "$(cat /tmp/secret)" /etc/pki/tls/certs/rolemgr.crt http://127.0.0.1:9000/wifi/api
+
+      - name: Backups (guide commands)
+        run: |
+          mkdir -p /tmp/bk && cd /tmp/bk
+          sudo docker compose -f /opt/cv-cue-role-manager/deploy/docker-compose.yml exec role-manager python -c "import sqlite3; s=sqlite3.connect('/data/role-manager.db'); d=sqlite3.connect('/data/backup.db'); s.backup(d)"
+          sudo docker compose -f /opt/cv-cue-role-manager/deploy/docker-compose.yml cp role-manager:/data/backup.db ./role-manager-$(date +%F).db
+          ls -l && python3 -c "import sqlite3,glob; print(sqlite3.connect(glob.glob('role-manager-*.db')[0]).execute('select name from rulesets').fetchall())" | grep qa-set
+
+      - name: Updating (guide commands)
+        run: |
+          cd /opt/cv-cue-role-manager && sudo git pull
+          cd deploy && sudo docker compose up -d --build
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 2; done
+          /tmp/qa/bin/python /opt/cv-cue-role-manager/.github/qa/qa_flow.py check "https://$NAME" "$(cat /tmp/secret)" /etc/pki/tls/certs/rolemgr.crt http://127.0.0.1:9000/wifi/api
+
+      - name: Restore (guide commands)
+        run: |
+          cd /opt/cv-cue-role-manager/deploy
+          sudo docker compose stop
+          sudo docker compose cp /tmp/bk/role-manager-$(date +%F).db role-manager:/data/role-manager.db
+          sudo docker compose start
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 2; done
+          /tmp/qa/bin/python /opt/cv-cue-role-manager/.github/qa/qa_flow.py check "https://$NAME" "$(cat /tmp/secret)" /etc/pki/tls/certs/rolemgr.crt http://127.0.0.1:9000/wifi/api
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          cd /opt/cv-cue-role-manager/deploy && sudo docker compose logs --tail 80 || true
+          cat /tmp/stub.log || true
+          sudo tail -30 /var/log/nginx/error.log || true
+
+  systemd:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Prerequisites (DNS name, certificate, nginx)
+        run: |
+          echo "127.0.0.1 $NAME" | sudo tee -a /etc/hosts
+          sudo mkdir -p /etc/pki/tls/certs /etc/pki/tls/private
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$NAME" \
+            -addext "subjectAltName=DNS:$NAME" -addext "basicConstraints=critical,CA:TRUE" \
+            -keyout /etc/pki/tls/private/rolemgr.key -out /etc/pki/tls/certs/rolemgr.crt
+          sudo apt-get update -qq && sudo apt-get install -y -qq nginx
+          python3 --version
+
+      - name: Guide step 3 - get the code
+        run: |
+          sudo git clone -b "$BRANCH" "$REPO_URL" /opt/cv-cue-role-manager
+          openssl rand -base64 32 > /tmp/secret
+
+      - name: Guide step 4B - Python and systemd
+        run: |
+          sudo apt install -y python3-venv
+          sudo useradd --system --home-dir /var/lib/cv-cue-role-manager --shell /usr/sbin/nologin rolemgr
+          sudo python3 -m venv /opt/cv-cue-role-manager/venv
+          sudo /opt/cv-cue-role-manager/venv/bin/pip install /opt/cv-cue-role-manager
+          sudo cp /opt/cv-cue-role-manager/deploy/role-manager.env.example /etc/cv-cue-role-manager.env
+          sudo chmod 600 /etc/cv-cue-role-manager.env
+          f=/etc/cv-cue-role-manager.env
+          for kv in "CVCUE_BASE_URL=http://127.0.0.1:9000/wifi/api" CVCUE_KEY_ID=KEY-QA CVCUE_KEY_VALUE=qa \
+                    "PUBLIC_URL=https://$NAME" "SESSION_SECRET=$(cat /tmp/secret)" \
+                    GOOGLE_CLIENT_ID=qa.apps.googleusercontent.com GOOGLE_CLIENT_SECRET=qa ALLOWED_EMAILS=@example.com; do
+            sudo sed -i "s|^${kv%%=*}=.*|$kv|" $f
+          done
+          sudo cp /opt/cv-cue-role-manager/deploy/cv-cue-role-manager.service /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now cv-cue-role-manager
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 1; done
+          systemctl is-active cv-cue-role-manager
+          sudo ls -l /var/lib/cv-cue-role-manager/
+
+      - name: Fake CV-CUE
+        run: |
+          python3 -m venv /tmp/qa && /tmp/qa/bin/pip install -q /opt/cv-cue-role-manager
+          cd /opt/cv-cue-role-manager/.github/qa && nohup /tmp/qa/bin/python stub_cvcue.py > /tmp/stub.log 2>&1 &
+          sleep 3 && curl -fsS -X POST http://127.0.0.1:9000/wifi/api/session
+
+      - name: Guide step 5 - nginx in front
+        run: |
+          sudo cp /opt/cv-cue-role-manager/deploy/nginx.conf /etc/nginx/conf.d/cv-cue-role-manager.conf
+          sudo nginx -t && sudo systemctl reload nginx
+          curl -sI "http://$NAME/roles" | grep -i "^location: https://$NAME/roles"
+
+      - name: Guide step 6 - check it works
+        run: |
+          curl -fsS http://127.0.0.1:8080/healthz
+          /tmp/qa/bin/python /opt/cv-cue-role-manager/.github/qa/qa_flow.py full "https://$NAME" "$(cat /tmp/secret)" /etc/pki/tls/certs/rolemgr.crt http://127.0.0.1:9000/wifi/api
+          sudo journalctl -u cv-cue-role-manager --no-pager -n 5
+
+      - name: Restart keeps the data
+        run: |
+          sudo systemctl restart cv-cue-role-manager
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 1; done
+          /tmp/qa/bin/python /opt/cv-cue-role-manager/.github/qa/qa_flow.py check "https://$NAME" "$(cat /tmp/secret)" /etc/pki/tls/certs/rolemgr.crt http://127.0.0.1:9000/wifi/api
+
+      - name: Backups (guide command)
+        run: |
+          sudo /opt/cv-cue-role-manager/venv/bin/python -c "import sqlite3; s=sqlite3.connect('/var/lib/cv-cue-role-manager/role-manager.db'); d=sqlite3.connect('/root/role-manager-$(date +%F).db'); s.backup(d)"
+          sudo python3 -c "import sqlite3; print(sqlite3.connect('/root/role-manager-$(date +%F).db').execute('select name from rulesets').fetchall())" | grep qa-set
+
+      - name: Updating (guide commands)
+        run: |
+          cd /opt/cv-cue-role-manager && sudo git pull
+          sudo /opt/cv-cue-role-manager/venv/bin/pip install --upgrade /opt/cv-cue-role-manager | tee /tmp/pip.log
+          grep -q "Successfully installed cv-cue-role-manager" /tmp/pip.log
+          sudo systemctl restart cv-cue-role-manager
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 1; done
+          /tmp/qa/bin/python /opt/cv-cue-role-manager/.github/qa/qa_flow.py check "https://$NAME" "$(cat /tmp/secret)" /etc/pki/tls/certs/rolemgr.crt http://127.0.0.1:9000/wifi/api
+
+      - name: Restore (guide commands)
+        run: |
+          sudo systemctl stop cv-cue-role-manager
+          sudo cp /root/role-manager-$(date +%F).db /var/lib/cv-cue-role-manager/role-manager.db
+          sudo systemctl start cv-cue-role-manager
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 1; done
+          sudo ls -l /var/lib/cv-cue-role-manager/
+          /tmp/qa/bin/python /opt/cv-cue-role-manager/.github/qa/qa_flow.py check "https://$NAME" "$(cat /tmp/secret)" /etc/pki/tls/certs/rolemgr.crt http://127.0.0.1:9000/wifi/api
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          sudo journalctl -u cv-cue-role-manager --no-pager -n 80 || true
+          cat /tmp/stub.log || true
+          sudo tail -30 /var/log/nginx/error.log || true
+
+  rocky9:
+    runs-on: ubuntu-24.04
+    container: rockylinux:9
+    steps:
+      - name: Prerequisites (packages, DNS name, certificate)
+        run: |
+          dnf install -y -q git nginx openssl sudo procps-ng
+          echo "127.0.0.1 $NAME" >> /etc/hosts
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$NAME" \
+            -addext "subjectAltName=DNS:$NAME" -addext "basicConstraints=critical,CA:TRUE" \
+            -keyout /etc/pki/tls/private/rolemgr.key -out /etc/pki/tls/certs/rolemgr.crt
+          python3 --version; nginx -v
+
+      - name: Guide step 3 - get the code
+        run: |
+          sudo git clone -b "$BRANCH" "$REPO_URL" /opt/cv-cue-role-manager
+          openssl rand -base64 32 > /tmp/secret
+
+      - name: Guide step 4B on RHEL 9 (no systemd in a container; started by hand)
+        run: |
+          sudo dnf install -y -q python3.12
+          sudo useradd --system --home-dir /var/lib/cv-cue-role-manager --shell /usr/sbin/nologin rolemgr
+          sudo python3.12 -m venv /opt/cv-cue-role-manager/venv
+          sudo /opt/cv-cue-role-manager/venv/bin/pip install -q /opt/cv-cue-role-manager
+          sudo cp /opt/cv-cue-role-manager/deploy/role-manager.env.example /etc/cv-cue-role-manager.env
+          f=/etc/cv-cue-role-manager.env
+          for kv in "CVCUE_BASE_URL=http://127.0.0.1:9000/wifi/api" CVCUE_KEY_ID=KEY-QA CVCUE_KEY_VALUE=qa \
+                    "PUBLIC_URL=https://$NAME" "SESSION_SECRET=$(cat /tmp/secret)" \
+                    GOOGLE_CLIENT_ID=qa.apps.googleusercontent.com GOOGLE_CLIENT_SECRET=qa ALLOWED_EMAILS=@example.com; do
+            sudo sed -i "s|^${kv%%=*}=.*|$kv|" $f
+          done
+          mkdir -p /var/lib/cv-cue-role-manager && chown rolemgr:rolemgr /var/lib/cv-cue-role-manager
+          cd /var/lib/cv-cue-role-manager
+          nohup sudo -u rolemgr env $(grep -v '^#' $f | xargs) HOST=127.0.0.1 PORT=8080 \
+            DB_PATH=/var/lib/cv-cue-role-manager/role-manager.db /opt/cv-cue-role-manager/venv/bin/cv-cue-role-manager > /tmp/app.log 2>&1 &
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 1; done
+
+      - name: Fake CV-CUE
+        run: |
+          python3.12 -m venv /tmp/qa && /tmp/qa/bin/pip install -q /opt/cv-cue-role-manager
+          cd /opt/cv-cue-role-manager/.github/qa && nohup /tmp/qa/bin/python stub_cvcue.py > /tmp/stub.log 2>&1 &
+          sleep 3 && curl -fsS -X POST http://127.0.0.1:9000/wifi/api/session
+
+      - name: Guide step 5 - nginx (RHEL's nginx version)
+        run: |
+          sudo cp /opt/cv-cue-role-manager/deploy/nginx.conf /etc/nginx/conf.d/cv-cue-role-manager.conf
+          sudo nginx -t && sudo nginx
+
+      - name: Guide step 6 - check it works
+        run: |
+          curl -fsS --cacert /etc/pki/tls/certs/rolemgr.crt "https://$NAME/healthz"
+          /tmp/qa/bin/python /opt/cv-cue-role-manager/.github/qa/qa_flow.py full "https://$NAME" "$(cat /tmp/secret)" /etc/pki/tls/certs/rolemgr.crt http://127.0.0.1:9000/wifi/api
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          cat /tmp/app.log /tmp/stub.log || true
+          tail -30 /var/log/nginx/error.log || true
